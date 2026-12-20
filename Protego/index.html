@@ -1,0 +1,972 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0B0F14" />
+  <title>SafePulse · Personal Safety Tracker</title>
+
+  <!-- Google Fonts: Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS via CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+          },
+          colors: {
+            surface: '#0B0F14',
+            card: '#131A24',
+            pulseRed: '#FF3B5C',
+            pulseTeal: '#32E6C5',
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- Leaflet CSS via CDN -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+
+  <style>
+    /* Base mobile-first viewport & safe-area handling */
+    html, body {
+      height: 100%;
+      height: 100dvh;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background-color: #0B0F14;
+      color: #F8FAFC;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    .safe-top {
+      padding-top: max(1rem, env(safe-area-inset-top));
+    }
+
+    .safe-bottom {
+      padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
+    }
+
+    /* Concentric pulsing rings for the centerpiece red button */
+    @keyframes pulseRingFast {
+      0% {
+        transform: scale(0.95);
+        opacity: 0.75;
+      }
+      100% {
+        transform: scale(1.65);
+        opacity: 0;
+      }
+    }
+
+    @keyframes pulseRingSlow {
+      0% {
+        transform: scale(0.98);
+        opacity: 0.45;
+      }
+      100% {
+        transform: scale(1.42);
+        opacity: 0;
+      }
+    }
+
+    .ring-detecting-1 {
+      animation: pulseRingFast 1.6s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+    }
+    .ring-detecting-2 {
+      animation: pulseRingFast 1.6s cubic-bezier(0.215, 0.61, 0.355, 1) 0.55s infinite;
+    }
+    .ring-safe-1 {
+      animation: pulseRingSlow 3.2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
+    }
+    .ring-safe-2 {
+      animation: pulseRingSlow 3.2s cubic-bezier(0.215, 0.61, 0.355, 1) 1.6s infinite;
+    }
+
+    /* Custom glowing red point marker for Leaflet */
+    .custom-red-dot-wrapper {
+      position: relative;
+      width: 28px;
+      height: 28px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .custom-red-dot-pulse {
+      position: absolute;
+      width: 28px;
+      height: 28px;
+      border-radius: 9999px;
+      background: rgba(255, 59, 92, 0.45);
+      animation: pulseRingFast 1.8s ease-out infinite;
+    }
+
+    .custom-red-dot-core {
+      position: relative;
+      width: 14px;
+      height: 14px;
+      border-radius: 9999px;
+      background: #FF3B5C;
+      border: 2.5px solid #FFFFFF;
+      box-shadow: 0 0 16px rgba(255, 59, 92, 0.95);
+    }
+
+    /* Subtle dark styling for Leaflet controls/attribution */
+    .leaflet-container {
+      background: #0B0F14 !important;
+      font-family: 'Inter', sans-serif !important;
+    }
+    .leaflet-popup-content-wrapper,
+    .leaflet-popup-tip {
+      background: rgba(15, 23, 42, 0.92) !important;
+      color: #F8FAFC !important;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      backdrop-filter: blur(8px);
+    }
+    .leaflet-popup-content {
+      margin: 10px 14px !important;
+      font-size: 12px !important;
+      line-height: 1.4 !important;
+    }
+    .leaflet-control-attribution {
+      background: rgba(11, 15, 20, 0.75) !important;
+      color: rgba(148, 163, 184, 0.8) !important;
+      font-size: 9px !important;
+      border-top-left-radius: 6px;
+    }
+    .leaflet-control-attribution a {
+      color: rgba(148, 163, 184, 0.85) !important;
+    }
+
+    /* Smooth overlay transitions */
+    .overlay-hidden {
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(24px);
+    }
+    .overlay-visible {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0);
+    }
+  </style>
+</head>
+<body class="relative w-full h-[100dvh] bg-surface text-slate-100 overflow-hidden">
+
+  <!-- Subtle Ambient Background Glow -->
+  <div class="pointer-events-none fixed inset-0 overflow-hidden">
+    <div class="absolute -top-24 left-1/2 -translate-x-1/2 w-[380px] h-[380px] rounded-full bg-pulseRed/10 blur-[110px]"></div>
+    <div class="absolute -bottom-32 right-0 w-[280px] h-[280px] rounded-full bg-pulseTeal/10 blur-[100px]"></div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- 1. INITIAL MAIN SCREEN                                    -->
+  <!-- ========================================================= -->
+  <main id="mainScreen" class="relative z-10 flex flex-col justify-between w-full h-full max-w-md mx-auto px-5 safe-top safe-bottom">
+
+    <!-- Minimal Top Status Bar -->
+    <header class="flex items-center justify-between gap-3 pt-1">
+      <div class="flex items-center gap-2.5">
+        <span class="relative flex h-2.5 w-2.5">
+          <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-pulseTeal opacity-75"></span>
+          <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-pulseTeal"></span>
+        </span>
+        <h1 class="text-base font-semibold tracking-tight text-white">SafePulse</h1>
+      </div>
+
+      <span class="px-2.5 py-1 rounded-full bg-white/5 border border-white/10 text-[10px] font-medium uppercase tracking-wider text-slate-400">
+        OSM Ready
+      </span>
+    </header>
+
+    <!-- Centerpiece: Large Red Circular Status Button -->
+    <section class="flex-1 flex flex-col items-center justify-center -mt-4">
+      <div class="relative flex items-center justify-center">
+        <!-- Animated Concentric Pulsing Rings -->
+        <span id="pulseRing1" class="absolute w-52 h-52 sm:w-56 sm:h-56 rounded-full border-2 border-pulseRed/50 bg-pulseRed/10 ring-detecting-1 pointer-events-none"></span>
+        <span id="pulseRing2" class="absolute w-52 h-52 sm:w-56 sm:h-56 rounded-full border border-pulseRed/30 bg-pulseRed/5 ring-detecting-2 pointer-events-none"></span>
+
+        <!-- Main Red Circular Button -->
+        <button
+          id="statusButton"
+          type="button"
+          aria-live="polite"
+          class="relative z-10 w-52 h-52 sm:w-56 sm:h-56 rounded-full bg-gradient-to-br from-[#FF4D6D] via-pulseRed to-[#D91E43] shadow-[0_0_50px_rgba(255,59,92,0.45)] border border-white/20 flex flex-col items-center justify-center text-center px-5 active:scale-95 transition-transform duration-200 focus:outline-none focus:ring-4 focus:ring-pulseRed/40"
+        >
+          <!-- Status Icon -->
+          <div id="statusIconWrapper" class="mb-2.5 flex items-center justify-center w-10 h-10 rounded-full bg-white/15 backdrop-blur-sm">
+            <!-- Radar / Shield SVG updated by JS -->
+            <svg id="statusIcon" class="w-5 h-5 text-white animate-spin" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v3m0 12v3m9-9h-3M6 12H3m15.364 6.364l-2.121-2.121M8.757 8.757L6.636 6.636m12.728 0l-2.121 2.121M8.757 15.243l-2.121 2.121" />
+            </svg>
+          </div>
+
+          <!-- Primary Status Label -->
+          <span id="statusTitle" class="text-xl sm:text-2xl font-bold tracking-tight text-white drop-shadow-sm">
+            Detecting...
+          </span>
+
+          <!-- Subtitle -->
+          <span id="statusSubtitle" class="mt-1.5 text-[11px] font-medium text-white/85 leading-snug max-w-[160px]">
+            Scanning surroundings
+          </span>
+        </button>
+      </div>
+
+      <!-- Minimal Coordinate Badge below the button -->
+      <button
+        id="topCoordBadge"
+        type="button"
+        title="Open Map View"
+        class="mt-8 flex items-center gap-2 px-4 py-2 rounded-full bg-slate-900/75 backdrop-blur-md border border-white/10 text-xs font-medium text-slate-200 shadow-lg hover:border-pulseRed/40 active:scale-95 transition"
+      >
+        <span class="relative flex h-2 w-2 shrink-0">
+          <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-pulseRed opacity-75"></span>
+          <span class="relative inline-flex rounded-full h-2 w-2 bg-pulseRed"></span>
+        </span>
+        <span id="mainCoordText" class="tabular-nums">20.1825, 85.6169</span>
+      </button>
+
+      <!-- Saved Emergency Contact Pill (Shown only when contact is saved) -->
+      <div
+        id="savedContactPill"
+        class="hidden mt-4 w-full max-w-xs"
+      >
+        <button
+          id="savedContactBtn"
+          type="button"
+          class="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-slate-900/75 backdrop-blur-md border border-white/10 shadow-lg hover:border-pulseTeal/40 active:scale-[0.98] transition text-left"
+        >
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-9 h-9 rounded-full bg-pulseTeal/15 border border-pulseTeal/30 flex items-center justify-center shrink-0">
+              <svg class="w-4 h-4 text-pulseTeal" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+              </svg>
+            </div>
+            <div class="min-w-0">
+              <p class="text-[10px] uppercase tracking-wider font-semibold text-pulseTeal">Emergency Contact</p>
+              <p id="pillContactName" class="text-sm font-semibold text-white truncate">Alex Morgan</p>
+              <p id="pillContactPhone" class="text-xs text-slate-400 tabular-nums truncate">+1 (555) 019-2834</p>
+            </div>
+          </div>
+          <svg class="w-4 h-4 text-slate-500 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+          </svg>
+        </button>
+      </div>
+    </section>
+
+    <!-- Bottom Spacer for FABs -->
+    <div class="h-16"></div>
+  </main>
+
+  <!-- ========================================================= -->
+  <!-- 2. HTML5 MAP VIEW OVERLAY (FULL-SCREEN)                   -->
+  <!-- ========================================================= -->
+  <section
+    id="mapOverlay"
+    aria-hidden="true"
+    class="fixed inset-0 z-30 bg-surface flex flex-col transition-all duration-300 ease-out overlay-hidden"
+  >
+    <!-- Top Frosted-Glass Map Header -->
+    <div class="absolute top-0 left-0 right-0 z-[500] px-3 safe-top pointer-events-none">
+      <div class="max-w-md mx-auto flex flex-wrap items-center justify-between gap-2 p-2 rounded-2xl bg-slate-900/85 backdrop-blur-md border border-white/10 shadow-xl pointer-events-auto">
+        <!-- Back / Close Button -->
+        <button
+          id="closeMapBtn"
+          type="button"
+          class="flex items-center gap-1 px-2.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-100 text-xs font-semibold active:scale-95 transition"
+        >
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 19l-7-7 7-7" />
+          </svg>
+          <span>Back</span>
+        </button>
+
+        <!-- Live Coordinate Pill in Header -->
+        <div class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-black/30 border border-white/10 text-[11px] font-medium text-slate-200">
+          <span class="w-2 h-2 rounded-full bg-pulseRed shrink-0"></span>
+          <span id="headerCoordText" class="tabular-nums">20.1825, 85.6169</span>
+        </div>
+
+        <!-- Action Buttons: Recenter & My GPS -->
+        <div class="flex items-center gap-1.5">
+          <button
+            id="recenterBtn"
+            type="button"
+            title="Recenter on marker"
+            class="flex items-center gap-1 px-2.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 text-xs font-medium active:scale-95 transition"
+          >
+            <svg class="w-3.5 h-3.5 text-pulseRed" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+              <circle cx="12" cy="12" r="3" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 2v3m0 14v3m10-10h-3M5 12H2" />
+            </svg>
+            <span>Recenter</span>
+          </button>
+
+          <button
+            id="liveGpsBtn"
+            type="button"
+            title="Use device My GPS"
+            class="flex items-center gap-1 px-2.5 py-2 rounded-xl bg-pulseTeal/15 hover:bg-pulseTeal/25 border border-pulseTeal/30 text-pulseTeal text-xs font-semibold active:scale-95 transition"
+          >
+            <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
+            </svg>
+            <span>My GPS</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Leaflet Map Container -->
+    <div id="leafletMap" class="w-full h-full z-10"></div>
+
+    <!-- Automatic Offline HTML5 Canvas Fallback Map -->
+    <canvas id="offlineMapCanvas" class="hidden absolute inset-0 w-full h-full z-20"></canvas>
+
+    <!-- Floating Coordinate Chip at Bottom Left -->
+    <div class="absolute bottom-0 left-0 z-[500] px-4 safe-bottom pointer-events-none">
+      <div class="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-2xl bg-slate-900/85 backdrop-blur-md border border-white/10 shadow-xl pointer-events-auto">
+        <span class="relative flex h-2.5 w-2.5 shrink-0">
+          <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-pulseRed opacity-75"></span>
+          <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-pulseRed"></span>
+        </span>
+        <div class="leading-tight">
+          <p id="mapModeLabel" class="text-[10px] uppercase tracking-wider font-semibold text-slate-400">Pinned Location</p>
+          <p id="mapCoordChip" class="text-xs font-semibold text-white tabular-nums">20.1825, 85.6169</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ========================================================= -->
+  <!-- 3. BOTTOM FLOATING ACTION BUTTONS (FABs)                  -->
+  <!-- Accessible from both Main Screen & Map View               -->
+  <!-- ========================================================= -->
+  <div class="fixed bottom-0 right-0 z-40 px-5 safe-bottom pointer-events-none">
+    <div class="flex items-center gap-3 p-1.5 rounded-full bg-slate-900/80 backdrop-blur-md border border-white/10 shadow-[0_8px_32px_rgba(0,0,0,0.55)] pointer-events-auto">
+      <!-- Map FAB (Opens Map View) -->
+      <button
+        id="mapFabBtn"
+        type="button"
+        aria-label="Open Map View"
+        title="Open Map View"
+        class="w-12 h-12 rounded-full bg-slate-800 hover:bg-slate-700 border border-white/10 text-white flex items-center justify-center shadow-md active:scale-90 transition"
+      >
+        <svg class="w-5 h-5 text-pulseTeal" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" />
+        </svg>
+      </button>
+
+      <!-- Contact Dialog FAB (Opens Emergency Contact Modal) -->
+      <button
+        id="contactFabBtn"
+        type="button"
+        aria-label="Emergency Contact Details"
+        title="Emergency Contact Details"
+        class="w-12 h-12 rounded-full bg-pulseRed hover:bg-[#ff4f6d] text-white flex items-center justify-center shadow-[0_4px_18px_rgba(255,59,92,0.5)] active:scale-90 transition"
+      >
+        <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z" />
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- 4. CONTACT DIALOG MODAL                                   -->
+  <!-- ========================================================= -->
+  <div
+    id="contactModal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="contactModalTitle"
+    class="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4 bg-black/70 backdrop-blur-sm transition-all duration-200 overlay-hidden"
+  >
+    <div
+      id="contactModalCard"
+      class="w-full max-w-sm rounded-3xl bg-card/95 backdrop-blur-xl border border-white/10 shadow-2xl p-6 safe-bottom sm:pb-6"
+    >
+      <!-- Modal Header -->
+      <div class="flex items-center justify-between mb-5">
+        <div>
+          <h2 id="contactModalTitle" class="text-lg font-bold text-white tracking-tight">Emergency Contact</h2>
+          <p class="text-xs text-slate-400 mt-0.5">Saved locally for quick safety alerts</p>
+        </div>
+        <button
+          id="closeModalXBtn"
+          type="button"
+          aria-label="Close dialog"
+          class="w-8 h-8 rounded-full bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white flex items-center justify-center transition"
+        >
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Contact Form -->
+      <form id="contactForm" class="space-y-4">
+        <!-- Field 1: Name (Required) -->
+        <div>
+          <label for="contactName" class="block text-xs font-medium text-slate-300 mb-1.5">
+            Name <span class="text-pulseRed">*</span>
+          </label>
+          <input
+            id="contactName"
+            name="name"
+            type="text"
+            required
+            autocomplete="name"
+            placeholder="e.g., Alex Morgan"
+            class="w-full px-3.5 py-3 rounded-xl bg-slate-900/90 border border-white/10 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-pulseRed focus:ring-2 focus:ring-pulseRed/25 transition"
+          />
+        </div>
+
+        <!-- Field 2: Phone Number (Required) -->
+        <div>
+          <label for="contactPhone" class="block text-xs font-medium text-slate-300 mb-1.5">
+            Phone Number <span class="text-pulseRed">*</span>
+          </label>
+          <input
+            id="contactPhone"
+            name="phone"
+            type="tel"
+            required
+            autocomplete="tel"
+            placeholder="e.g., +1 555-019-2834"
+            class="w-full px-3.5 py-3 rounded-xl bg-slate-900/90 border border-white/10 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-pulseRed focus:ring-2 focus:ring-pulseRed/25 transition"
+          />
+        </div>
+
+        <!-- Field 3: Secondary Phone Number (Optional) -->
+        <div>
+          <label for="contactSecondaryPhone" class="block text-xs font-medium text-slate-300 mb-1.5">
+            Secondary Phone Number <span class="text-slate-500 font-normal">(Optional)</span>
+          </label>
+          <input
+            id="contactSecondaryPhone"
+            name="secondaryPhone"
+            type="tel"
+            autocomplete="tel"
+            placeholder="e.g., +1 555-014-9920"
+            class="w-full px-3.5 py-3 rounded-xl bg-slate-900/90 border border-white/10 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-pulseTeal focus:ring-2 focus:ring-pulseTeal/25 transition"
+          />
+        </div>
+
+        <!-- Action Buttons -->
+        <div class="flex items-center gap-3 pt-2">
+          <button
+            id="cancelModalBtn"
+            type="button"
+            class="flex-1 py-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-sm font-semibold text-slate-300 active:scale-95 transition"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            class="flex-1 py-3 rounded-xl bg-pulseRed hover:bg-[#ff4f6d] text-sm font-semibold text-white shadow-[0_4px_16px_rgba(255,59,92,0.4)] active:scale-95 transition"
+          >
+            Save
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- 5. FLOATING TOAST NOTIFICATION                            -->
+  <!-- ========================================================= -->
+  <div
+    id="toast"
+    role="status"
+    aria-live="polite"
+    class="fixed top-5 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-full bg-slate-900/95 backdrop-blur-md border border-pulseTeal/40 text-xs font-semibold text-white shadow-2xl flex items-center gap-2 transition-all duration-300 opacity-0 -translate-y-4 pointer-events-none"
+  >
+    <span id="toastDot" class="w-2 h-2 rounded-full bg-pulseTeal shrink-0"></span>
+    <span id="toastMessage">Contact saved</span>
+  </div>
+
+  <!-- Leaflet JS via CDN -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+
+  <!-- ========================================================= -->
+  <!-- APPLICATION LOGIC                                         -->
+  <!-- ========================================================= -->
+  <script>
+    /**
+     * ============================================================
+     * EDITABLE EXAMPLE COORDINATE CONSTANT
+     * Change these values to set the default red point on the map.
+     * ============================================================
+     */
+    const DEFAULT_COORDS = {
+      lat: 20.1825,
+      lng: 85.6169
+    };
+
+    const STORAGE_KEY = 'safepulse_emergency_contact_v1';
+
+    // App State
+    let currentCoords = { ...DEFAULT_COORDS };
+    let isUsingLiveGps = false;
+    let detectTimer = null;
+    let toastTimer = null;
+
+    // Map State
+    let mapInstance = null;
+    let redMarker = null;
+    let isMapOpen = false;
+    let isOfflineFallbackActive = false;
+    let offlineAnimFrame = null;
+
+    // DOM Elements
+    const statusButton = document.getElementById('statusButton');
+    const statusTitle = document.getElementById('statusTitle');
+    const statusSubtitle = document.getElementById('statusSubtitle');
+    const statusIcon = document.getElementById('statusIcon');
+    const pulseRing1 = document.getElementById('pulseRing1');
+    const pulseRing2 = document.getElementById('pulseRing2');
+
+    const mainCoordText = document.getElementById('mainCoordText');
+    const topCoordBadge = document.getElementById('topCoordBadge');
+    const headerCoordText = document.getElementById('headerCoordText');
+    const mapCoordChip = document.getElementById('mapCoordChip');
+    const mapModeLabel = document.getElementById('mapModeLabel');
+
+    const savedContactPill = document.getElementById('savedContactPill');
+    const savedContactBtn = document.getElementById('savedContactBtn');
+    const pillContactName = document.getElementById('pillContactName');
+    const pillContactPhone = document.getElementById('pillContactPhone');
+
+    const mapOverlay = document.getElementById('mapOverlay');
+    const mapFabBtn = document.getElementById('mapFabBtn');
+    const closeMapBtn = document.getElementById('closeMapBtn');
+    const recenterBtn = document.getElementById('recenterBtn');
+    const liveGpsBtn = document.getElementById('liveGpsBtn');
+    const offlineMapCanvas = document.getElementById('offlineMapCanvas');
+
+    const contactFabBtn = document.getElementById('contactFabBtn');
+    const contactModal = document.getElementById('contactModal');
+    const closeModalXBtn = document.getElementById('closeModalXBtn');
+    const cancelModalBtn = document.getElementById('cancelModalBtn');
+    const contactForm = document.getElementById('contactForm');
+    const contactNameInput = document.getElementById('contactName');
+    const contactPhoneInput = document.getElementById('contactPhone');
+    const contactSecondaryPhoneInput = document.getElementById('contactSecondaryPhone');
+
+    const toastEl = document.getElementById('toast');
+    const toastDot = document.getElementById('toastDot');
+    const toastMessage = document.getElementById('toastMessage');
+
+    /* -----------------------------------------------------------
+     * 1. STATUS DETECTION CYCLE ("Detecting..." -> "You are safe")
+     * ----------------------------------------------------------- */
+    function runDetectionCycle() {
+      if (detectTimer) clearTimeout(detectTimer);
+
+      // Set "Detecting..." state
+      statusTitle.textContent = 'Detecting...';
+      statusSubtitle.textContent = 'Scanning surroundings';
+      statusIcon.classList.add('animate-spin');
+      statusIcon.innerHTML = `
+        <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v3m0 12v3m9-9h-3M6 12H3m15.364 6.364l-2.121-2.121M8.757 8.757L6.636 6.636m12.728 0l-2.121 2.121M8.757 15.243l-2.121 2.121" />
+      `;
+
+      pulseRing1.classList.remove('ring-safe-1');
+      pulseRing2.classList.remove('ring-safe-2');
+      pulseRing1.classList.add('ring-detecting-1');
+      pulseRing2.classList.add('ring-detecting-2');
+
+      // Transition to "You are safe" after ~2 seconds
+      detectTimer = setTimeout(() => {
+        statusTitle.textContent = 'You are safe';
+        statusSubtitle.textContent = 'Tap to re-scan';
+        statusIcon.classList.remove('animate-spin');
+        statusIcon.innerHTML = `
+          <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+        `;
+
+        pulseRing1.classList.remove('ring-detecting-1');
+        pulseRing2.classList.remove('ring-detecting-2');
+        pulseRing1.classList.add('ring-safe-1');
+        pulseRing2.classList.add('ring-safe-2');
+      }, 2000);
+    }
+
+    /* -----------------------------------------------------------
+     * 2. COORDINATE DISPLAY HELPERS
+     * ----------------------------------------------------------- */
+    function formatCoords(lat, lng) {
+      return `${Number(lat).toFixed(4)}, ${Number(lng).toFixed(4)}`;
+    }
+
+    function updateCoordinateUI() {
+      const formatted = formatCoords(currentCoords.lat, currentCoords.lng);
+      mainCoordText.textContent = formatted;
+      headerCoordText.textContent = formatted;
+      mapCoordChip.textContent = formatted;
+      mapModeLabel.textContent = isUsingLiveGps ? 'My GPS Location' : 'Pinned Location';
+    }
+
+    /* -----------------------------------------------------------
+     * 3. HTML5 MAP VIEW (LEAFLET.JS + OPENSTREETMAP, NO API KEY)
+     * ----------------------------------------------------------- */
+    function getMarkerPopupHtml(lat, lng) {
+      const label = isUsingLiveGps ? 'My GPS Location' : 'Pinned Location';
+      return `
+        <div class="text-center">
+          <div style="font-weight:600;color:#FF3B5C;margin-bottom:2px;">${label}</div>
+          <div style="font-variant-numeric:tabular-nums;color:#E2E8F0;">${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}</div>
+        </div>
+      `;
+    }
+
+    function initMap() {
+      // If Leaflet failed to load (e.g. completely offline), activate canvas fallback
+      if (typeof L === 'undefined') {
+        activateOfflineCanvasFallback();
+        return;
+      }
+
+      if (mapInstance) return;
+
+      try {
+        mapInstance = L.map('leafletMap', {
+          center: [currentCoords.lat, currentCoords.lng],
+          zoom: 15,
+          zoomControl: false,
+          attributionControl: true
+        });
+
+        // Standard OpenStreetMap Tiles (Zero API keys required)
+        const osmTiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 19,
+          attribution: '&copy; OpenStreetMap contributors'
+        });
+
+        let tileErrorCount = 0;
+        osmTiles.on('tileerror', () => {
+          tileErrorCount++;
+          // If multiple tiles fail to load, smoothly switch to offline HTML5 Canvas grid
+          if (tileErrorCount >= 3 && !isOfflineFallbackActive) {
+            activateOfflineCanvasFallback();
+          }
+        });
+
+        osmTiles.addTo(mapInstance);
+
+        // Custom Glowing Pulsing Red Point Marker
+        const redDotIcon = L.divIcon({
+          className: '',
+          html: `
+            <div class="custom-red-dot-wrapper">
+              <div class="custom-red-dot-pulse"></div>
+              <div class="custom-red-dot-core"></div>
+            </div>
+          `,
+          iconSize: [28, 28],
+          iconAnchor: [14, 14]
+        });
+
+        redMarker = L.marker([currentCoords.lat, currentCoords.lng], { icon: redDotIcon })
+          .addTo(mapInstance)
+          .bindPopup(getMarkerPopupHtml(currentCoords.lat, currentCoords.lng));
+      } catch (err) {
+        activateOfflineCanvasFallback();
+      }
+    }
+
+    function updateMapMarker(lat, lng, shouldPan = true) {
+      currentCoords = { lat, lng };
+      updateCoordinateUI();
+
+      if (mapInstance && redMarker) {
+        redMarker.setLatLng([lat, lng]);
+        redMarker.setPopupContent(getMarkerPopupHtml(lat, lng));
+        if (shouldPan) {
+          mapInstance.flyTo([lat, lng], 15, { duration: 0.9 });
+        }
+      }
+    }
+
+    /* Offline HTML5 Canvas Fallback Map Grid */
+    function activateOfflineCanvasFallback() {
+      isOfflineFallbackActive = true;
+      offlineMapCanvas.classList.remove('hidden');
+      resizeOfflineCanvas();
+      startOfflineCanvasLoop();
+    }
+
+    function resizeOfflineCanvas() {
+      if (!isOfflineFallbackActive) return;
+      const dpr = window.devicePixelRatio || 1;
+      offlineMapCanvas.width = window.innerWidth * dpr;
+      offlineMapCanvas.height = window.innerHeight * dpr;
+      const ctx = offlineMapCanvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function startOfflineCanvasLoop() {
+      if (offlineAnimFrame) cancelAnimationFrame(offlineAnimFrame);
+      const ctx = offlineMapCanvas.getContext('2d');
+      let phase = 0;
+
+      function render() {
+        if (!isMapOpen || !isOfflineFallbackActive) return;
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        const cx = w / 2;
+        const cy = h / 2;
+
+        // Dark slate background
+        ctx.fillStyle = '#0B0F19';
+        ctx.fillRect(0, 0, w, h);
+
+        // Subtle map grid lines
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+        ctx.lineWidth = 1;
+        const gridSize = 40;
+        for (let x = cx % gridSize; x < w; x += gridSize) {
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, h);
+          ctx.stroke();
+        }
+        for (let y = cy % gridSize; y < h; y += gridSize) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(w, y);
+          ctx.stroke();
+        }
+
+        // Radar range circles
+        ctx.strokeStyle = 'rgba(50, 230, 197, 0.12)';
+        [70, 140, 210].forEach((r) => {
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.stroke();
+        });
+
+        // Animated pulsing red ring
+        phase = (phase + 0.025) % 1;
+        const pulseRadius = 10 + phase * 36;
+        ctx.beginPath();
+        ctx.arc(cx, cy, pulseRadius, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255, 59, 92, ${(1 - phase) * 0.45})`;
+        ctx.fill();
+
+        // Glowing red point core
+        ctx.beginPath();
+        ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+        ctx.fillStyle = '#FF3B5C';
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.stroke();
+
+        // Offline badge note
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+        ctx.font = '500 11px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('Offline Radar Grid · ' + formatCoords(currentCoords.lat, currentCoords.lng), cx, cy + 56);
+
+        offlineAnimFrame = requestAnimationFrame(render);
+      }
+
+      render();
+    }
+
+    function openMapOverlay() {
+      isMapOpen = true;
+      mapOverlay.classList.remove('overlay-hidden');
+      mapOverlay.classList.add('overlay-visible');
+      mapOverlay.setAttribute('aria-hidden', 'false');
+
+      // Hide Map FAB while map is open (Contact FAB remains visible)
+      mapFabBtn.classList.add('hidden');
+
+      initMap();
+
+      // Ensure Leaflet recalculates container size after overlay becomes visible
+      setTimeout(() => {
+        if (mapInstance) {
+          mapInstance.invalidateSize();
+          mapInstance.setView([currentCoords.lat, currentCoords.lng], 15);
+        }
+        if (isOfflineFallbackActive) {
+          resizeOfflineCanvas();
+          startOfflineCanvasLoop();
+        }
+      }, 150);
+    }
+
+    function closeMapOverlay() {
+      isMapOpen = false;
+      mapOverlay.classList.remove('overlay-visible');
+      mapOverlay.classList.add('overlay-hidden');
+      mapOverlay.setAttribute('aria-hidden', 'true');
+      mapFabBtn.classList.remove('hidden');
+
+      if (offlineAnimFrame) {
+        cancelAnimationFrame(offlineAnimFrame);
+        offlineAnimFrame = null;
+      }
+    }
+
+    function requestLiveGps() {
+      if (!navigator.geolocation) {
+        showToast('Geolocation not supported on this device', true);
+        return;
+      }
+
+      showToast('Fetching live GPS location...');
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          isUsingLiveGps = true;
+          updateMapMarker(position.coords.latitude, position.coords.longitude, true);
+          showToast('Live GPS location updated');
+        },
+        (error) => {
+          const msg = error.code === 1
+            ? 'Location permission denied'
+            : 'Unable to fetch GPS signal';
+          showToast(msg, true);
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+      );
+    }
+
+    /* -----------------------------------------------------------
+     * 4. EMERGENCY CONTACT DIALOG & LOCALSTORAGE PERSISTENCE
+     * ----------------------------------------------------------- */
+    function loadSavedContact() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return null;
+        return JSON.parse(raw);
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function renderSavedContactPill() {
+      const contact = loadSavedContact();
+      if (contact && contact.name && contact.phone) {
+        pillContactName.textContent = contact.name;
+        pillContactPhone.textContent = contact.phone;
+        savedContactPill.classList.remove('hidden');
+      } else {
+        savedContactPill.classList.add('hidden');
+      }
+    }
+
+    function openContactModal() {
+      const saved = loadSavedContact();
+      contactNameInput.value = saved?.name || '';
+      contactPhoneInput.value = saved?.phone || '';
+      contactSecondaryPhoneInput.value = saved?.secondaryPhone || '';
+
+      contactModal.classList.remove('overlay-hidden');
+      contactModal.classList.add('overlay-visible');
+      setTimeout(() => contactNameInput.focus(), 180);
+    }
+
+    function closeContactModal() {
+      contactModal.classList.remove('overlay-visible');
+      contactModal.classList.add('overlay-hidden');
+    }
+
+    function handleContactSubmit(e) {
+      e.preventDefault();
+      const name = contactNameInput.value.trim();
+      const phone = contactPhoneInput.value.trim();
+      const secondaryPhone = contactSecondaryPhoneInput.value.trim();
+
+      if (!name || !phone) {
+        showToast('Please enter Name and Phone Number', true);
+        return;
+      }
+
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ name, phone, secondaryPhone }));
+        renderSavedContactPill();
+        closeContactModal();
+        showToast('Emergency contact saved');
+      } catch (err) {
+        showToast('Could not save contact locally', true);
+      }
+    }
+
+    /* -----------------------------------------------------------
+     * 5. FLOATING TOAST NOTIFICATION
+     * ----------------------------------------------------------- */
+    function showToast(message, isError = false) {
+      if (toastTimer) clearTimeout(toastTimer);
+
+      toastMessage.textContent = message;
+      toastDot.className = isError
+        ? 'w-2 h-2 rounded-full bg-pulseRed shrink-0'
+        : 'w-2 h-2 rounded-full bg-pulseTeal shrink-0';
+
+      toastEl.classList.remove('opacity-0', '-translate-y-4', 'pointer-events-none');
+      toastEl.classList.add('opacity-100', 'translate-y-0');
+
+      toastTimer = setTimeout(() => {
+        toastEl.classList.remove('opacity-100', 'translate-y-0');
+        toastEl.classList.add('opacity-0', '-translate-y-4', 'pointer-events-none');
+      }, 2600);
+    }
+
+    /* -----------------------------------------------------------
+     * 6. EVENT LISTENERS & INITIALIZATION
+     * ----------------------------------------------------------- */
+    statusButton.addEventListener('click', runDetectionCycle);
+    topCoordBadge.addEventListener('click', openMapOverlay);
+
+    mapFabBtn.addEventListener('click', openMapOverlay);
+    closeMapBtn.addEventListener('click', closeMapOverlay);
+    recenterBtn.addEventListener('click', () => {
+      if (mapInstance) {
+        mapInstance.flyTo([currentCoords.lat, currentCoords.lng], 15, { duration: 0.7 });
+      }
+      showToast('Map recentered');
+    });
+    liveGpsBtn.addEventListener('click', requestLiveGps);
+
+    contactFabBtn.addEventListener('click', openContactModal);
+    savedContactBtn.addEventListener('click', openContactModal);
+    closeModalXBtn.addEventListener('click', closeContactModal);
+    cancelModalBtn.addEventListener('click', closeContactModal);
+    contactForm.addEventListener('submit', handleContactSubmit);
+
+    // Close modal when tapping backdrop
+    contactModal.addEventListener('click', (e) => {
+      if (e.target === contactModal) closeContactModal();
+    });
+
+    // Handle window resize for offline canvas
+    window.addEventListener('resize', resizeOfflineCanvas);
+
+    // Boot App
+    window.addEventListener('DOMContentLoaded', () => {
+      updateCoordinateUI();
+      renderSavedContactPill();
+      runDetectionCycle();
+    });
+  </script>
+</body>
+</html>
